@@ -18,7 +18,7 @@
             }
         }
     </script>
-    <!-- Подключение шрифта Inter -->
+    <!-- Шрифт Inter -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -57,7 +57,7 @@
 </head>
 <body class="bg-slate-50 text-slate-800 dark:bg-slate-950 dark:text-slate-100 font-sans transition-colors duration-300 min-h-screen flex flex-col">
 
-    <!-- Уведомления -->
+    <!-- Контейнер уведомлений -->
     <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none max-w-sm"></div>
 
     <!-- Шапка сайта -->
@@ -71,7 +71,7 @@
                     </div>
                     <div>
                         <span class="font-bold text-lg tracking-tight block leading-none">Школьный Фотоархив</span>
-                        <span class="text-xs text-slate-500 dark:text-slate-400">Автосохранение фото • 5 разделов</span>
+                        <span id="sync-status-text" class="text-xs text-slate-500 dark:text-slate-400">5 разделов • Подключение к облаку...</span>
                     </div>
                 </div>
 
@@ -95,23 +95,32 @@
                     </button>
                 </div>
 
-                <!-- Резервная копия (JSON) для переноса между устройствами/GitHub и тема -->
+                <!-- Кнопки синхронизации, резервной копии и темы -->
                 <div class="flex items-center gap-2 order-2 lg:order-3">
+                    <button
+                        onclick="syncFromCloud(true)"
+                        class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 text-xs sm:text-sm font-medium transition-all"
+                        title="Обновить список фото с других устройств"
+                    >
+                        <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                        <span class="hidden sm:inline">Обновить</span>
+                    </button>
+
                     <button
                         onclick="exportArchiveJSON()"
                         class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition-all"
-                        title="Скачать резервную копию всех фото (data.json) для GitHub или другого ПК"
+                        title="Скачать резервную копию всех фото (data.json)"
                     >
                         <i data-lucide="download" class="w-4 h-4"></i>
-                        <span class="hidden sm:inline">Скачать архив</span>
+                        <span class="hidden sm:inline">Скачать</span>
                     </button>
 
                     <label
                         class="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium transition-all"
-                        title="Восстановить фото из скачанного архива"
+                        title="Импортировать фото из JSON-файла в облако"
                     >
                         <i data-lucide="folder-up" class="w-4 h-4 text-indigo-600 dark:text-indigo-400"></i>
-                        <span class="hidden sm:inline">Загрузить архив</span>
+                        <span class="hidden sm:inline">Импорт</span>
                         <input type="file" id="json-import-input" accept="application/json,.json" class="hidden" onchange="importArchiveJSON(event)">
                     </label>
 
@@ -170,8 +179,8 @@
     <footer class="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-5 mt-8">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
             <div class="flex items-center gap-2">
-                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-500"></i>
-                <span>Все добавленные фото автоматически сохраняются в браузере</span>
+                <i data-lucide="cloud" class="w-4 h-4 text-emerald-500"></i>
+                <span>Фото синхронизируются между телефонами и ПК через облако</span>
             </div>
             <div class="flex items-center gap-3 flex-wrap justify-center">
                 <button onclick="switchSection('classes')" class="hover:text-indigo-500 transition-colors">Занятия</button>
@@ -265,6 +274,13 @@
     </div>
 
     <script>
+        // Конфигурация Supabase с указанными данными проекта
+        const SUPABASE_CONFIG = {
+            url: 'https://xyfgaocewxnamfrtqxth.supabase.co',
+            anonKey: 'sb_publishable_lE-gUCf1Jg9A0xqL8PZ3lQ_HnBvjKBa',
+            table: 'archive_photos'
+        };
+
         const SECTIONS_CONFIG = [
             {
                 id: 'classes',
@@ -313,14 +329,11 @@
             }
         ];
 
-        // --- INDEXEDDB ---
         const DB_NAME = 'SchoolPhotoArchiveCleanDB';
         const DB_VERSION = 1;
         const STORE_NAME = 'photos';
         let dbInstance = null;
 
-        // Встроенные материалы раздела «Занятия» (показываются на всех устройствах)
-        // Если положить исходные .jpg в папку photos/ рядом с index.html на GitHub, откроются оригиналы фото
         const DEFAULT_CLASSES_PHOTOS = [
             {
                 id: 'builtin-classes-1',
@@ -472,17 +485,90 @@
             }
         ];
 
+        function getRestBaseUrl() {
+            const clean = String(SUPABASE_CONFIG.url || '').trim().replace(/\/+$/, '');
+            return clean.endsWith('/rest/v1') ? clean : `${clean}/rest/v1`;
+        }
+
+        function isCloudEnabled() {
+            return Boolean(SUPABASE_CONFIG.url && SUPABASE_CONFIG.anonKey);
+        }
+
+        function setSyncStatus(text) {
+            const el = document.getElementById('sync-status-text');
+            if (el) el.textContent = text;
+        }
+
+        function cloudHeaders(extra = {}) {
+            return {
+                'apikey': SUPABASE_CONFIG.anonKey,
+                'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`,
+                'Content-Type': 'application/json',
+                ...extra
+            };
+        }
+
+        async function cloudFetchAllPhotos() {
+            if (!isCloudEnabled()) return null;
+            const endpoint = `${getRestBaseUrl()}/${SUPABASE_CONFIG.table}?select=id,section,caption,date,data_url,created_at&order=created_at.desc`;
+            const res = await fetch(endpoint, { headers: cloudHeaders() });
+            if (!res.ok) {
+                throw new Error(`Supabase GET ${res.status}`);
+            }
+            const rows = await res.json();
+            return (rows || []).map(r => ({
+                id: r.id,
+                section: r.section,
+                caption: r.caption || '',
+                date: r.date || '',
+                dataUrl: r.data_url,
+                createdAt: r.created_at || ''
+            }));
+        }
+
+        async function cloudUpsertPhotos(photoList) {
+            if (!isCloudEnabled() || !photoList.length) return false;
+            const endpoint = `${getRestBaseUrl()}/${SUPABASE_CONFIG.table}`;
+            const payload = photoList.map(p => ({
+                id: p.id,
+                section: p.section,
+                caption: p.caption || '',
+                date: p.date || '',
+                data_url: p.dataUrl
+            }));
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: cloudHeaders({ 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+                throw new Error(`Supabase UPSERT ${res.status}`);
+            }
+            return true;
+        }
+
+        async function cloudDeletePhoto(photoId) {
+            if (!isCloudEnabled() || !photoId) return false;
+            const endpoint = `${getRestBaseUrl()}/${SUPABASE_CONFIG.table}?id=eq.${encodeURIComponent(photoId)}`;
+            const res = await fetch(endpoint, {
+                method: 'DELETE',
+                headers: cloudHeaders({ 'Prefer': 'return=minimal' })
+            });
+            if (!res.ok) {
+                throw new Error(`Supabase DELETE ${res.status}`);
+            }
+            return true;
+        }
+
         function generateDocumentCardDataUrl(item) {
             const canvas = document.createElement('canvas');
             canvas.width = 900;
             canvas.height = 1120;
             const ctx = canvas.getContext('2d');
 
-            // Фон листа
             ctx.fillStyle = '#f8fafc';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            // Декоративная рамка
             ctx.strokeStyle = '#6366f1';
             ctx.lineWidth = 6;
             ctx.strokeRect(36, 36, canvas.width - 72, canvas.height - 72);
@@ -491,14 +577,12 @@
             ctx.lineWidth = 2;
             ctx.strokeRect(52, 52, canvas.width - 104, canvas.height - 104);
 
-            // Верхняя плашка раздела
             ctx.fillStyle = '#eef2ff';
             ctx.fillRect(80, 82, 240, 42);
             ctx.fillStyle = '#4338ca';
             ctx.font = 'bold 20px Inter, Arial, sans-serif';
             ctx.fillText('РАЗДЕЛ: ЗАНЯТИЯ', 102, 110);
 
-            // Заголовок документа
             ctx.fillStyle = '#0f172a';
             ctx.font = 'bold 34px Inter, Arial, sans-serif';
             const titleText = item.previewTitle || item.caption || 'Материал к занятию';
@@ -510,7 +594,6 @@
                 ctx.fillText(`Дата: ${item.date}`, 80, 218);
             }
 
-            // Разделительная линия
             ctx.strokeStyle = '#e2e8f0';
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -518,7 +601,6 @@
             ctx.lineTo(canvas.width - 80, 246);
             ctx.stroke();
 
-            // Строки конспекта / памятки
             ctx.fillStyle = '#1e293b';
             ctx.font = '24px Inter, Arial, sans-serif';
             let yPos = 298;
@@ -557,7 +639,7 @@
                 img.onload = () => {
                     try {
                         const canvas = document.createElement('canvas');
-                        const maxDim = 1400;
+                        const maxDim = 1200;
                         let { width, height } = img;
                         if (width > maxDim || height > maxDim) {
                             if (width >= height) {
@@ -572,7 +654,7 @@
                         canvas.height = height || img.naturalHeight;
                         const ctx = canvas.getContext('2d');
                         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                        resolve(canvas.toDataURL('image/jpeg', 0.85));
+                        resolve(canvas.toDataURL('image/jpeg', 0.8));
                     } catch (_) {
                         resolve(fallbackUrl);
                     }
@@ -582,43 +664,7 @@
             });
         }
 
-        function readFileAsCompressedDataUrl(file, maxDimension = 900, quality = 0.68) {
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    const img = new Image();
-                    img.onload = () => {
-                        try {
-                            let { width, height } = img;
-                            if (width > maxDimension || height > maxDimension) {
-                                if (width >= height) {
-                                    height = Math.round((height * maxDimension) / width);
-                                    width = maxDimension;
-                                } else {
-                                    width = Math.round((width * maxDimension) / height);
-                                    height = maxDimension;
-                                }
-                            }
-                            const canvas = document.createElement('canvas');
-                            canvas.width = width;
-                            canvas.height = height;
-                            const ctx = canvas.getContext('2d');
-                            ctx.drawImage(img, 0, 0, width, height);
-                            const dataUrl = canvas.toDataURL('image/jpeg', quality);
-                            resolve(dataUrl);
-                        } catch (err) {
-                            resolve(e.target.result);
-                        }
-                    };
-                    img.onerror = () => resolve(e.target.result);
-                    img.src = e.target.result;
-                };
-                reader.onerror = () => reject(reader.error || new Error('Ошибка чтения файла'));
-                reader.readAsDataURL(file);
-            });
-        }
-
-        function recompressDataUrl(dataUrl, maxDimension = 850, quality = 0.62) {
+        function recompressDataUrl(dataUrl, maxDimension = 900, quality = 0.65) {
             return new Promise((resolve) => {
                 if (!dataUrl || !dataUrl.startsWith('data:image')) return resolve(dataUrl);
                 const img = new Image();
@@ -719,7 +765,6 @@
             });
         }
 
-        // --- СОСТОЯНИЕ ---
         const appState = {
             activeSection: 'classes',
             searchQuery: '',
@@ -729,7 +774,6 @@
             lightboxIndex: 0
         };
 
-        // --- ПОСТРОЕНИЕ РАЗДЕЛОВ ---
         function buildSectionsDOM() {
             const wrapper = document.getElementById('sections-wrapper');
             wrapper.innerHTML = SECTIONS_CONFIG.map((sec, idx) => `
@@ -837,7 +881,7 @@
                                 ${query ? 'По вашему запросу ничего не найдено' : `В разделе «${sec.title}» пока пусто`}
                             </p>
                             <p class="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
-                                ${query ? 'Попробуйте изменить текст поиска или очистить строку' : 'Нажмите кнопку «Добавить фото» или перетащите снимки с компьютера или телефона — они сохранятся автоматически.'}
+                                ${query ? 'Попробуйте изменить текст поиска или очистить строку' : 'Нажмите кнопку «Добавить фото» или перетащите снимки с телефона или ПК — они появятся на всех устройствах.'}
                             </p>
                         </div>
                     `;
@@ -895,7 +939,6 @@
             lucide.createIcons();
         }
 
-        // --- ЗАГРУЗКА ФОТО ---
         function handleSectionFileInput(event, sectionId) {
             const files = Array.from(event.target.files || []);
             if (files.length) ingestPhotoFiles(files, sectionId);
@@ -924,7 +967,7 @@
             if (files.length) ingestPhotoFiles(files, sectionId);
         }
 
-        function readFileAsCompressedDataUrl(file, maxDimension = 1400, quality = 0.85) {
+        function readFileAsCompressedDataUrl(file, maxDimension = 1000, quality = 0.72) {
             return new Promise((resolve, reject) => {
                 const reader = new FileReader();
                 reader.onload = (e) => {
@@ -946,11 +989,7 @@
                             canvas.height = height;
                             const ctx = canvas.getContext('2d');
                             ctx.drawImage(img, 0, 0, width, height);
-                            const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-                            const dataUrl = outType === 'image/png'
-                                ? canvas.toDataURL('image/png')
-                                : canvas.toDataURL('image/jpeg', quality);
-                            resolve(dataUrl);
+                            resolve(canvas.toDataURL('image/jpeg', quality));
                         } catch (err) {
                             resolve(e.target.result);
                         }
@@ -996,14 +1035,23 @@
                     appState.photos = [...created, ...appState.photos];
                     switchSection(sectionId);
                     renderAllSections();
-                    showToast(`Сохранено фото: ${created.length}`);
+
+                    if (isCloudEnabled()) {
+                        setSyncStatus('Сохраняем в облако...');
+                        await cloudUpsertPhotos(created);
+                        setSyncStatus('Облако подключено • Все устройства');
+                        showToast(`Сохранено и отправлено на все устройства: ${created.length}`);
+                    } else {
+                        setSyncStatus('Только этот браузер');
+                        showToast(`Сохранено в браузере (${created.length})`);
+                    }
                 } catch (err) {
-                    showToast('Ошибка автосохранения', 'error');
+                    setSyncStatus('Ошибка облака • Сохранено локально');
+                    showToast('Сохранено локально, но облако не ответило', 'error');
                 }
             }
         }
 
-        // --- ПОДПИСЬ И УДАЛЕНИЕ ---
         function openCaptionModal(photoId) {
             const photo = appState.photos.find(p => p.id === photoId);
             if (!photo) return;
@@ -1033,17 +1081,23 @@
             photo.caption = newCaption;
             try {
                 await putPhotosToDB([photo]);
+                if (isCloudEnabled()) {
+                    await cloudUpsertPhotos([photo]);
+                }
                 closeCaptionModal();
                 renderAllSections();
-                showToast('Подпись сохранена');
+                showToast('Подпись обновлена');
             } catch (err) {
-                showToast('Не удалось сохранить подпись', 'error');
+                showToast('Не удалось обновить подпись в облаке', 'error');
             }
         }
 
         async function removePhoto(photoId) {
             try {
                 await deletePhotoFromDB(photoId);
+                if (isCloudEnabled()) {
+                    await cloudDeletePhoto(photoId);
+                }
                 appState.photos = appState.photos.filter(p => p.id !== photoId);
                 renderAllSections();
                 showToast('Фото удалено');
@@ -1052,7 +1106,6 @@
             }
         }
 
-        // --- ЛАЙТБОКС ---
         function openSectionLightbox(sectionId, indexInFiltered) {
             const query = appState.searchQuery.trim().toLowerCase();
             const list = appState.photos.filter(p => {
@@ -1116,43 +1169,27 @@
             }
         });
 
-        // --- ЭКСПОРТ / ИМПОРТ АРХИВА ---
         async function exportArchiveJSON() {
             if (!appState.photos.length) {
                 showToast('Пока нет фотографий для скачивания', 'error');
                 return;
             }
             try {
-                showToast('Сжимаем фото для GitHub (< 25 МБ), подождите...');
-
-                const presets = [
-                    { maxDim: 850, q: 0.62 },
-                    { maxDim: 700, q: 0.52 },
-                    { maxDim: 560, q: 0.45 }
-                ];
-
-                let jsonString = '';
-                let sizeMB = 0;
-
-                for (const preset of presets) {
-                    const optimizedPhotos = [];
-                    for (const p of appState.photos) {
-                        const compactUrl = await recompressDataUrl(p.dataUrl, preset.maxDim, preset.q);
-                        optimizedPhotos.push({ ...p, dataUrl: compactUrl });
-                    }
-
-                    const payload = {
-                        app: 'Школьный Фотоархив',
-                        version: 1,
-                        exportedAt: new Date().toISOString(),
-                        photos: optimizedPhotos
-                    };
-
-                    jsonString = JSON.stringify(payload);
-                    sizeMB = new Blob([jsonString]).size / (1024 * 1024);
-                    if (sizeMB <= 22) break;
+                showToast('Готовим резервную копию data.json...');
+                const optimizedPhotos = [];
+                for (const p of appState.photos) {
+                    const compactUrl = await recompressDataUrl(p.dataUrl, 850, 0.62);
+                    optimizedPhotos.push({ ...p, dataUrl: compactUrl });
                 }
 
+                const payload = {
+                    app: 'Школьный Фотоархив',
+                    version: 1,
+                    exportedAt: new Date().toISOString(),
+                    photos: optimizedPhotos
+                };
+
+                const jsonString = JSON.stringify(payload);
                 const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
@@ -1162,7 +1199,7 @@
                 link.click();
                 link.remove();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
-                showToast(`Архив data.json скачан (${sizeMB.toFixed(1)} МБ)`);
+                showToast('Файл data.json скачан');
             } catch (err) {
                 showToast('Ошибка при скачивании архива', 'error');
             }
@@ -1200,6 +1237,9 @@
                 }
 
                 await putPhotosToDB(cleaned);
+                if (isCloudEnabled()) {
+                    await cloudUpsertPhotos(cleaned);
+                }
                 appState.photos = await getAllPhotosFromDB();
                 renderAllSections();
                 showToast(`Загружено фото: ${cleaned.length}`);
@@ -1208,30 +1248,30 @@
             }
         }
 
-        async function tryAutoLoadRepoDataJson() {
+        async function syncFromCloud(showNotify = false) {
+            if (!isCloudEnabled()) return;
             try {
-                const resp = await fetch('./data.json', { cache: 'no-store' });
-                if (!resp.ok) return null;
-                const parsed = await resp.json();
-                const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.photos) ? parsed.photos : null);
-                if (!rawList || !rawList.length) return null;
-
-                const validSectionIds = new Set(SECTIONS_CONFIG.map(s => s.id));
-                return rawList
-                    .filter(item => item && typeof item.dataUrl === 'string' && item.dataUrl.length > 0)
-                    .map((item, idx) => ({
-                        id: item.id || `repo-${Date.now()}-${idx}`,
-                        section: validSectionIds.has(item.section) ? item.section : 'images',
-                        caption: String(item.caption || 'Фотография'),
-                        date: String(item.date || new Date().toLocaleDateString('ru-RU')),
-                        dataUrl: item.dataUrl
-                    }));
-            } catch (_) {
-                return null;
+                setSyncStatus('Синхронизация...');
+                const cloudPhotos = await cloudFetchAllPhotos();
+                if (Array.isArray(cloudPhotos)) {
+                    await putPhotosToDB(cloudPhotos);
+                    const builtIns = await getBuiltInClassesPhotos();
+                    const cloudIds = new Set(cloudPhotos.map(p => p.id));
+                    const merged = [
+                        ...cloudPhotos,
+                        ...builtIns.filter(b => !cloudIds.has(b.id))
+                    ];
+                    appState.photos = merged;
+                    renderAllSections();
+                    setSyncStatus('Облако подключено • Все устройства');
+                    if (showNotify) showToast('Список фото обновлён с других устройств');
+                }
+            } catch (err) {
+                setSyncStatus('Ошибка облака • Проверьте таблицу archive_photos');
+                if (showNotify) showToast('Не удалось обновить из облака', 'error');
             }
         }
 
-        // --- ПОИСК, ТЕМА, УВЕДОМЛЕНИЯ ---
         function handleSearchChange(val) {
             appState.searchQuery = val || '';
             const clearBtn = document.getElementById('clear-search-btn');
@@ -1287,7 +1327,6 @@
             }, 3000);
         }
 
-        // --- СТАРТ ---
         window.addEventListener('DOMContentLoaded', async () => {
             initThemeToggle();
             buildSectionsDOM();
@@ -1295,34 +1334,25 @@
 
             try {
                 let stored = await getAllPhotosFromDB();
-                if (!stored || stored.length === 0) {
-                    const repoPhotos = await tryAutoLoadRepoDataJson();
-                    if (repoPhotos && repoPhotos.length > 0) {
-                        await putPhotosToDB(repoPhotos);
-                        stored = repoPhotos;
-                    } else {
-                        stored = [];
-                    }
-                }
-
-                // Добавляем 10 встроенных материалов раздела «Занятия», если их ещё нет в базе
+                const builtIns = await getBuiltInClassesPhotos();
                 const existingIds = new Set(stored.map(p => p.id));
-                const missingBuiltIns = DEFAULT_CLASSES_PHOTOS.filter(p => !existingIds.has(p.id));
+                const missingBuiltIns = builtIns.filter(p => !existingIds.has(p.id));
                 if (missingBuiltIns.length > 0) {
-                    const builtInList = await getBuiltInClassesPhotos();
-                    const toInsert = builtInList.filter(p => !existingIds.has(p.id));
-                    if (toInsert.length > 0) {
-                        await putPhotosToDB(toInsert);
-                        stored = [...toInsert, ...stored];
-                    }
+                    await putPhotosToDB(missingBuiltIns);
+                    stored = [...stored, ...missingBuiltIns];
                 }
-
                 appState.photos = stored;
-            } catch (err) {
+            } catch (_) {
                 appState.photos = await getBuiltInClassesPhotos();
             }
 
             renderAllSections();
+
+            if (isCloudEnabled()) {
+                setSyncStatus('Облако подключено • Все устройства');
+                await syncFromCloud(false);
+            }
+
             lucide.createIcons();
         });
     </script>
